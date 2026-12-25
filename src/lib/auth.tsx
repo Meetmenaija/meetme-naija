@@ -46,7 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const userId = db.getSessionId();
     if (userId) {
       const user = db.getUser(userId);
-      if (user) setProfile(profileFromUser(user));
+      setSession({ userId }); if (user) setProfile(profileFromUser(user));
     }
   };
 
