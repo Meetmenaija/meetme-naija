@@ -1,0 +1,202 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthProvider, useAuth } from './lib/auth';
+import * as db from './lib/localDb';
+import type { Profile } from './lib/types';
+import AgeGate from './screens/AgeGate';
+import Landing from './screens/Landing';
+import Auth from './screens/Auth';
+import Discover from './screens/Discover';
+import Matches from './screens/Matches';
+import Messages from './screens/Messages';
+import Chat from './screens/Chat';
+import MyProfile from './screens/MyProfile';
+import TabBar, { type Tab } from './components/TabBar';
+import BlockReportModals from './components/BlockReportModals';
+import ContactRevealModal from './components/ContactRevealModal';
+import BuyCoinsModal from './components/BuyCoinsModal';
+
+type Stage = 'age-gate' | 'landing' | 'auth' | 'tab';
+
+const getReferralCode = () => {
+  const ref = new URLSearchParams(window.location.search).get('ref');
+  if (ref) localStorage.setItem('mmn_ref', ref.toUpperCase());
+  return localStorage.getItem('mmn_ref');
+};
+
+function Shell() {
+  const { session, profile, loading, refreshProfile } = useAuth();
+  const [stage, setStage] = useState<Stage>(() =>
+    localStorage.getItem('mmn_age_ok') === '1' ? 'landing' : 'age-gate'
+  );
+  const [tab, setTab] = useState<Tab>('discover');
+  const [chatOther, setChatOther] = useState<Profile | null>(null);
+  const [modal, setModal] = useState<{ mode: 'block' | 'report'; other: Profile } | null>(null);
+  const [contactTarget, setContactTarget] = useState<Profile | null>(null);
+  const [showBuyCoins, setShowBuyCoins] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    getReferralCode();
+  }, []);
+
+  const referralClaimed = useRef(false);
+  useEffect(() => {
+    if (!profile || referralClaimed.current) return;
+    referralClaimed.current = true;
+    const code = localStorage.getItem('mmn_ref');
+    if (!code) return;
+    localStorage.removeItem('mmn_ref');
+    (async () => {
+      const res = db.applyReferral(profile.id, code);
+      if (!res.error && res.coins) {
+        showToast(`Invite accepted — ${res.coins} free coins added!`);
+        refreshProfile();
+      }
+    })();
+  }, [profile, refreshProfile]);
+
+  const loadBlocks = useCallback(() => {
+    if (!profile) return;
+    setBlockedIds(new Set(db.blocksBy(profile.id)));
+  }, [profile]);
+
+  useEffect(() => {
+    loadBlocks();
+  }, [loadBlocks]);
+
+  const confirmAge = () => {
+    localStorage.setItem('mmn_age_ok', '1');
+    setStage('landing');
+  };
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  if (stage === 'age-gate') return <AgeGate onConfirm={confirmAge} />;
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-white flex items-center justify-center">
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-brand-400 to-brand-600 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (stage === 'landing') {
+    return (
+      <Landing
+        onGetStarted={() => setStage('auth')}
+        onSignIn={() => setStage('auth')}
+      />
+    );
+  }
+
+  if (stage === 'auth' || !session) {
+    return (
+      <Auth
+        onBack={() => setStage('landing')}
+        onDone={() => setStage('tab')}
+      />
+    );
+  }
+
+  if (!profile) {
+    db.setSessionId(null);
+    return null;
+  }
+  const openChat = (other: Profile) => {
+    setChatOther(other);
+  };
+
+  const afterBlock = () => {
+    setBlockedIds((prev) => new Set([...prev, modal!.other.id]));
+    setModal(null);
+    setChatOther(null);
+    showToast(`${modal!.other.display_name} was blocked`);
+  };
+
+  const afterReport = () => {
+    setModal(null);
+    showToast('Report submitted — thank you');
+  };
+
+  if (chatOther) {
+    return (
+      <div className="max-w-md mx-auto min-h-screen bg-white">
+        <Chat
+          myProfile={profile}
+          other={chatOther}
+          onBack={() => setChatOther(null)}
+          onBlock={(other) => setModal({ mode: 'block', other })}
+          onReport={(other) => setModal({ mode: 'report', other })}
+          onBalanceChange={refreshProfile}
+        />
+        <BlockReportModals
+          mode={modal?.mode ?? null}
+          other={modal?.other ?? null}
+          myId={profile.id}
+          onClose={() => setModal(null)}
+          onDone={modal?.mode === 'block' ? afterBlock : afterReport}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-md mx-auto min-h-screen bg-ink-50">
+      <div className="pb-20">
+        {tab === 'discover' && (
+          <Discover myProfile={profile} blockedIds={blockedIds} onReport={(other) => setModal({ mode: 'report', other })} onBlock={(other) => setModal({ mode: 'block', other })} onViewContact={setContactTarget} />
+        )}
+        {tab === 'matches' && <Matches myProfile={profile} onOpenChat={openChat} />}
+        {tab === 'messages' && <Messages myProfile={profile} blockedIds={blockedIds} onOpenChat={openChat} />}
+        {tab === 'profile' && <MyProfile profile={profile} onUpdate={refreshProfile} onBuyCoins={() => setShowBuyCoins(true)} />}
+      </div>
+
+      <TabBar active={tab} onChange={setTab} />
+
+      <BlockReportModals
+        mode={modal?.mode ?? null}
+        other={modal?.other ?? null}
+        myId={profile.id}
+        onClose={() => setModal(null)}
+        onDone={modal?.mode === 'block' ? afterBlock : afterReport}
+      />
+
+      {contactTarget && (
+        <ContactRevealModal
+          target={{ id: contactTarget.id, display_name: contactTarget.display_name }}
+          onClose={() => setContactTarget(null)}
+        />
+      )}
+
+      {showBuyCoins && (
+        <BuyCoinsModal
+          myProfile={profile}
+          onClose={() => setShowBuyCoins(false)}
+          onPurchased={() => {
+            setShowBuyCoins(false);
+            refreshProfile();
+          }}
+        />
+      )}
+
+      {toast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 bg-ink-900 text-white text-sm px-4 py-2.5 rounded-full shadow-lg z-50 whitespace-nowrap">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <Shell />
+    </AuthProvider>
+  );
+}
