@@ -162,8 +162,8 @@ function getUsers(): LocalUser[] {
   return users;
 }
 
-function setUsers(users: LocalUser[]) {
-  save(KEYS.users, users);
+function setUsers(users: LocalUser[]) { 
+   return save(KEYS.users, users);
 }
 
 // ---------- session ----------
