@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { X, Lock, Loader2, Check, MessageCircle, Eye } from 'lucide-react';
-import * as db from '../lib/localDb';
+import { supabase } from '../lib/supabase';
 
 interface ContactRevealModalProps {
   target: { id: string; display_name: string };
+  onUnlocked?: (phone: string) => void;
   onClose: () => void;
 }
 
@@ -12,41 +13,44 @@ const PRICE = 2000;
 export const maskPhone = (phone: string) =>
   phone.length >= 7 ? `${phone.slice(0, 4)} *** ${phone.slice(-4)}` : '***';
 
-export default function ContactRevealModal({ target, onClose }: ContactRevealModalProps) {
+export default function ContactRevealModal({ target, onUnlocked, onClose }: ContactRevealModalProps) {
   const [stage, setStage] = useState<'pay' | 'busy' | 'done' | 'error'>('pay');
   const [phone, setPhone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    // If this contact was already paid for, show it straight away
-    const buyerId = db.getSessionId();
-    if (!buyerId) return;
-    if (db.hasPaidContact(buyerId, target.id)) {
-      const res = db.unlockContact(buyerId, target.id);
-      if (res.phone) {
-        setPhone(res.phone);
-        setStage('done');
-      }
-    }
-  }, [target.id]);
-
-  const pay = () => {
-    const buyerId = db.getSessionId();
-    if (!buyerId) return;
+  const unlock = async () => {
     setStage('busy');
-    const res = db.unlockContact(buyerId, target.id);
-    if (res.error || !res.phone) {
+    const { data, error: err } = await supabase.rpc('unlock_contact', {
+      p_target: target.id,
+    });
+    if (err || !data) {
+      const raw = `${err?.code ?? ''} ${err?.message ?? ''}`;
       setError(
-        res.error === 'contact_not_available'
+        raw.includes('contact_not_available')
           ? `${target.display_name} is not accepting contact requests right now.`
           : 'Payment could not be completed. Please try again.'
       );
       setStage('error');
       return;
     }
-    setPhone(res.phone);
+    setPhone(data);
     setStage('done');
+    onUnlocked?.(data);
   };
+
+  useEffect(() => {
+    // If this contact was already paid for, show it straight away
+    (async () => {
+      const { data: paid } = await supabase
+        .from('contact_payments')
+        .select('id')
+        .eq('seller_id', target.id)
+        .limit(1)
+        .maybeSingle();
+      if (paid) unlock();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target.id]);
 
   const whatsappHref = phone
     ? `https://wa.me/234${phone.replace(/^0/, '')}`
@@ -119,7 +123,7 @@ export default function ContactRevealModal({ target, onClose }: ContactRevealMod
             )}
 
             <button
-              onClick={pay}
+              onClick={unlock}
               disabled={stage === 'busy'}
               className="mt-5 w-full bg-gradient-to-r from-brand-500 to-brand-600 text-white font-semibold py-4 rounded-2xl flex items-center justify-center gap-2 disabled:opacity-60 shadow-lg shadow-brand-500/25"
             >

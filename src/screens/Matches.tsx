@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Heart, MessageCircle, Camera } from 'lucide-react';
-import * as db from '../lib/localDb';
+import { supabase } from '../lib/supabase';
 import type { Profile } from '../lib/types';
 
 interface MatchesProps {
@@ -12,8 +12,22 @@ export default function Matches({ myProfile, onOpenChat }: MatchesProps) {
   const [matches, setMatches] = useState<Profile[]>([]);
 
   useEffect(() => {
-    const mutualIds = db.mutualMatches(myProfile.id);
-    setMatches(db.listOthers(myProfile.id).filter((p) => mutualIds.includes(p.id)));
+    (async () => {
+      const [givenRes, receivedRes] = await Promise.all([
+        supabase.from('likes').select('likee_id').eq('liker_id', myProfile.id),
+        supabase.from('likes').select('liker_id').eq('likee_id', myProfile.id),
+      ]);
+      const given = new Set((givenRes.data ?? []).map((l) => l.likee_id));
+      const mutual = (receivedRes.data ?? [])
+        .map((l) => l.liker_id)
+        .filter((id) => given.has(id));
+      if (mutual.length === 0) {
+        setMatches([]);
+        return;
+      }
+      const { data } = await supabase.from('profiles').select('*').in('id', mutual);
+      setMatches((data as Profile[]) ?? []);
+    })();
   }, [myProfile.id]);
 
   return (

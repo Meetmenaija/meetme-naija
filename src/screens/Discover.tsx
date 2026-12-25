@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search, Heart, Loader2, SlidersHorizontal, Camera, ShieldOff, Flag, Phone, BadgeCheck } from 'lucide-react';
 import { NIGERIAN_STATES } from '../lib/nigeria';
-import * as db from '../lib/localDb';
+import { supabase } from '../lib/supabase';
 import { isOnline, isBoosted, lastSeenLabel } from '../lib/presence';
 import type { Like, Profile } from '../lib/types';
 
@@ -27,23 +27,28 @@ export default function Discover({ myProfile, blockedIds, onReport, onBlock, onV
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    const load = () => {
-      setProfiles(db.listOthers(myProfile.id) as Profile[]);
-      setMyLikes(
-        db.likesBy(myProfile.id).map((l, i) => ({ id: `like-${i}`, ...l, created_at: '' }))
-      );
+    (async () => {
+      supabase.rpc('refresh_demo_presence');
+      const [profilesRes, likesRes] = await Promise.all([
+        supabase.from('profiles').select('*').neq('id', myProfile.id),
+        supabase.from('likes').select('*').eq('liker_id', myProfile.id),
+      ]);
+      if (profilesRes.data) setProfiles(profilesRes.data as Profile[]);
+      if (likesRes.data) setMyLikes(likesRes.data as Like[]);
       setLoading(false);
-    };
-    load();
+    })();
   }, [myProfile.id]);
 
-  const like = (profileId: string) => {
+  const like = async (profileId: string) => {
     setBusyId(profileId);
-    db.addLike(myProfile.id, profileId);
-    setMyLikes((prev) => [
-      ...prev,
-      { id: `like-${prev.length}`, liker_id: myProfile.id, likee_id: profileId, created_at: '' },
-    ]);
+    const { data } = await supabase
+      .from('likes')
+      .insert({ likee_id: profileId })
+      .select()
+      .maybeSingle();
+    if (data) {
+      setMyLikes((prev) => [...prev, data as Like]);
+    }
     setBusyId(null);
   };
 

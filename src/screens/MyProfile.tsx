@@ -3,7 +3,7 @@ import {
   Camera, Loader2, LogOut, ShieldCheck, Pencil, Trash2, Phone, Coins,
   BadgeCheck, Rocket, Gift, Copy, Check,
 } from 'lucide-react';
-import * as db from '../lib/localDb';
+import { supabase } from '../lib/supabase';
 import { NIGERIAN_STATES } from '../lib/nigeria';
 import { useAuth } from '../lib/auth';
 import { isBoosted } from '../lib/presence';
@@ -16,9 +16,10 @@ interface MyProfileProps {
 }
 
 export default function MyProfile({ profile, onUpdate, onBuyCoins }: MyProfileProps) {
-  const { signOut } = useAuth();
+  const { session, signOut } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [displayName, setDisplayName] = useState(profile.display_name);
   const [age, setAge] = useState(String(profile.age));
   const [state, setState] = useState(profile.state);
@@ -35,32 +36,42 @@ export default function MyProfile({ profile, onUpdate, onBuyCoins }: MyProfilePr
   const [boostedUntil, setBoostedUntil] = useState<string | null>(profile.boosted_until);
 
   useEffect(() => {
-    const user = db.getUser(profile.id);
-    if (user) {
-      setPhone(user.phone);
+    (async () => {
+      const { data } = await supabase
+        .from('contact_details')
+        .select('phone')
+        .eq('profile_id', profile.id)
+        .maybeSingle();
+      if (data?.phone) setPhone(data.phone);
       setPhoneLoaded(true);
-    }
+    })();
   }, [profile.id]);
 
-  const savePhone = () => {
+  const savePhone = async () => {
     setBusy(true);
     setError(null);
-    const res = db.updateProfile(profile.id, { phone: phone.trim() });
+    const { error: err } = await supabase.from('contact_details').upsert(
+      { profile_id: profile.id, phone: phone.trim() },
+      { onConflict: 'profile_id' }
+    );
     setBusy(false);
-    if (res.error) {
+    if (err) {
       setError('Could not save your phone number.');
       return;
     }
     onUpdate();
   };
 
-  const toggleAllowContact = (value: boolean) => {
+  const toggleAllowContact = async (value: boolean) => {
     setAllowContact(value);
-    db.updateProfile(profile.id, { allow_contact_paid: value });
+    await supabase
+      .from('profiles')
+      .update({ allow_contact_paid: value })
+      .eq('id', profile.id);
     onUpdate();
   };
 
-  const save = () => {
+  const save = async () => {
     const ageNum = parseInt(age, 10);
     if (!displayName.trim() || isNaN(ageNum) || ageNum < 18 || !city.trim()) {
       setError('Please check your details (age must be 18+).');
@@ -68,15 +79,18 @@ export default function MyProfile({ profile, onUpdate, onBuyCoins }: MyProfilePr
     }
     setBusy(true);
     setError(null);
-    const res = db.updateProfile(profile.id, {
-      display_name: displayName.trim(),
-      age: ageNum,
-      state,
-      city: city.trim(),
-      bio: bio.trim(),
-    });
+    const { error: err } = await supabase
+      .from('profiles')
+      .update({
+        display_name: displayName.trim(),
+        age: ageNum,
+        state,
+        city: city.trim(),
+        bio: bio.trim(),
+      })
+      .eq('id', profile.id);
     setBusy(false);
-    if (res.error) {
+    if (err) {
       setError('Could not save changes.');
       return;
     }
@@ -84,55 +98,66 @@ export default function MyProfile({ profile, onUpdate, onBuyCoins }: MyProfilePr
     onUpdate();
   };
 
-  const changePhoto = (file: File) => {
+  const changePhoto = async (file: File) => {
+    if (!session?.user) return;
     setError(null);
     if (file.size > 5 * 1024 * 1024) {
       setError('Photo is too large — please pick one under 5 MB.');
       return;
     }
     setBusy(true);
-    const reader = new FileReader();
-    reader.onload = () => {
-      db.updateProfile(profile.id, { photo_url: String(reader.result) });
+    const ext = file.name.split('.').pop() || 'jpg';
+    const path = `${session.user.id}/photo-${Date.now()}.${ext}`;
+    const { error: upErr } = await supabase.storage
+      .from('profile-photos')
+      .upload(path, file, { upsert: true });
+    if (upErr) {
+      setError('Could not upload that photo.');
       setBusy(false);
-      onUpdate();
-    };
-    reader.onerror = () => {
-      setError('Could not load that photo.');
-      setBusy(false);
-    };
-    reader.readAsDataURL(file);
+      return;
+    }
+    const { data } = supabase.storage.from('profile-photos').getPublicUrl(path);
+    const { error: err } = await supabase
+      .from('profiles')
+      .update({ photo_url: data.publicUrl })
+      .eq('id', profile.id);
+    setBusy(false);
+    if (err) {
+      setError('Could not save the new photo.');
+      return;
+    }
+    onUpdate();
   };
 
-  const removePhoto = () => {
+  const removePhoto = async () => {
     setBusy(true);
-    db.updateProfile(profile.id, { photo_url: '' });
+    await supabase.from('profiles').update({ photo_url: '' }).eq('id', profile.id);
     setBusy(false);
     onUpdate();
   };
 
-  const verifyPhoto = () => {
+  const verifyPhoto = async () => {
     setVerifying(true);
     setError(null);
-    const res = db.verifyPhoto(profile.id);
+    const { error: err } = await supabase.rpc('request_photo_verification');
     setVerifying(false);
-    if (res.error) {
+    if (err) {
       setError('Verification needs a profile photo first. Add one above.');
       return;
     }
     onUpdate();
   };
 
-  const boost = () => {
+  const boost = async () => {
     setBoosting(true);
     setBoostError(null);
-    const res = db.boost(profile.id);
+    const { data, error: err } = await supabase.rpc('boost_profile');
     setBoosting(false);
-    if (res.error || !res.until) {
+    if (err || !data) {
       setBoostError('Boost needs 50 coins and you do not have enough — buy coins first.');
       return;
     }
-    setBoostedUntil(res.until);
+    setBoostedUntil(data as string);
     onUpdate();
   };
 
@@ -142,7 +167,7 @@ export default function MyProfile({ profile, onUpdate, onBuyCoins }: MyProfilePr
     try {
       await navigator.clipboard.writeText(referralLink);
     } catch {
-      // clipboard unavailable (older browsers) — still show feedback via manual copy
+      // clipboard unavailable (older browsers) — still show feedback below
     }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);

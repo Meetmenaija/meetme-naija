@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './lib/auth';
-import * as db from './lib/localDb';
+import { supabase } from './lib/supabase';
 import type { Profile } from './lib/types';
 import AgeGate from './screens/AgeGate';
 import Landing from './screens/Landing';
 import Auth from './screens/Auth';
+import CreateProfile from './screens/CreateProfile';
 import Discover from './screens/Discover';
 import Matches from './screens/Matches';
 import Messages from './screens/Messages';
@@ -40,6 +41,11 @@ function Shell() {
     getReferralCode();
   }, []);
 
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3000);
+  };
+
   const referralClaimed = useRef(false);
   useEffect(() => {
     if (!profile || referralClaimed.current) return;
@@ -48,17 +54,21 @@ function Shell() {
     if (!code) return;
     localStorage.removeItem('mmn_ref');
     (async () => {
-      const res = db.applyReferral(profile.id, code);
-      if (!res.error && res.coins) {
-        showToast(`Invite accepted — ${res.coins} free coins added!`);
+      const { data } = await supabase.rpc('apply_referral', { p_code: code });
+      if (typeof data === 'number' && data > 0) {
+        showToast(`Invite accepted — ${data} free coins added!`);
         refreshProfile();
       }
     })();
   }, [profile, refreshProfile]);
 
-  const loadBlocks = useCallback(() => {
+  const loadBlocks = useCallback(async () => {
     if (!profile) return;
-    setBlockedIds(new Set(db.blocksBy(profile.id)));
+    const { data } = await supabase
+      .from('blocks')
+      .select('blocked_id')
+      .eq('blocker_id', profile.id);
+    if (data) setBlockedIds(new Set(data.map((b) => b.blocked_id)));
   }, [profile]);
 
   useEffect(() => {
@@ -68,11 +78,6 @@ function Shell() {
   const confirmAge = () => {
     localStorage.setItem('mmn_age_ok', '1');
     setStage('landing');
-  };
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 3000);
   };
 
   if (stage === 'age-gate') return <AgeGate onConfirm={confirmAge} />;
@@ -98,15 +103,18 @@ function Shell() {
     return (
       <Auth
         onBack={() => setStage('landing')}
-        onDone={() => { refreshProfile(); setStage('tab')}}
+        onDone={() => {
+          refreshProfile();
+          setStage('tab');
+        }}
       />
     );
   }
 
   if (!profile) {
-    db.setSessionId(null);
-    return null;
+    return <CreateProfile onDone={() => setStage('tab')} />;
   }
+
   const openChat = (other: Profile) => {
     setChatOther(other);
   };
@@ -137,7 +145,6 @@ function Shell() {
         <BlockReportModals
           mode={modal?.mode ?? null}
           other={modal?.other ?? null}
-          myId={profile.id}
           onClose={() => setModal(null)}
           onDone={modal?.mode === 'block' ? afterBlock : afterReport}
         />
@@ -161,7 +168,6 @@ function Shell() {
       <BlockReportModals
         mode={modal?.mode ?? null}
         other={modal?.other ?? null}
-        myId={profile.id}
         onClose={() => setModal(null)}
         onDone={modal?.mode === 'block' ? afterBlock : afterReport}
       />

@@ -1,12 +1,11 @@
 import { useState } from 'react';
 import { ShieldOff, Flag, Loader2, X, Check } from 'lucide-react';
-import * as db from '../lib/localDb';
+import { supabase } from '../lib/supabase';
 import type { Profile } from '../lib/types';
 
 interface BlockReportModalsProps {
   mode: 'block' | 'report' | null;
   other: Profile | null;
-  myId: string;
   onClose: () => void;
   onDone: () => void;
 }
@@ -20,28 +19,38 @@ const REPORT_REASONS = [
   'Other',
 ];
 
-export default function BlockReportModals({ mode, other, myId, onClose, onDone }: BlockReportModalsProps) {
+export default function BlockReportModals({ mode, other, onClose, onDone }: BlockReportModalsProps) {
   const [reason, setReason] = useState(REPORT_REASONS[0]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!mode || !other) return null;
 
-  const confirmBlock = () => {
+  const confirmBlock = async () => {
     if (!other) return;
     setBusy(true);
     setError(null);
-    db.addBlock(myId, other.id);
+    const { error: err } = await supabase.from('blocks').insert({ blocked_id: other.id });
     setBusy(false);
+    if (err) {
+      setError('Could not block this member. Please try again.');
+      return;
+    }
     onDone();
   };
 
-  const confirmReport = () => {
+  const confirmReport = async () => {
     if (!other) return;
     setBusy(true);
     setError(null);
-    db.addReport(myId, other.id, reason);
+    const { error: err } = await supabase
+      .from('reports')
+      .insert({ reported_id: other.id, reason });
     setBusy(false);
+    if (err) {
+      setError('Could not submit the report. Please try again.');
+      return;
+    }
     onDone();
   };
 

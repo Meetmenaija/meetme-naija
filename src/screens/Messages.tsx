@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { MessageCircle, Camera } from 'lucide-react';
-import * as db from '../lib/localDb';
-import type { Profile } from '../lib/types';
+import { supabase } from '../lib/supabase';
+import type { Message, Profile } from '../lib/types';
 
 interface MessagesProps {
   myProfile: Profile;
@@ -11,17 +11,33 @@ interface MessagesProps {
 
 export default function Messages({ myProfile, blockedIds, onOpenChat }: MessagesProps) {
   const [conversations, setConversations] = useState<
-    Array<{ partner: Profile | undefined; last: db.MessageRow }>
+    Array<{ partner: Profile | undefined; last: Message }>
   >([]);
 
   useEffect(() => {
-    const rows = db.conversationPartners(myProfile.id);
-    setConversations(
-      rows.map(({ partnerId, last }) => ({
-        partner: db.listOthers(myProfile.id).find((p) => p.id === partnerId),
-        last,
-      }))
-    );
+    (async () => {
+      const [msgsRes, profilesRes] = await Promise.all([
+        supabase
+          .from('messages')
+          .select('*')
+          .or(`sender_id.eq.${myProfile.id},receiver_id.eq.${myProfile.id}`)
+          .order('created_at', { ascending: false }),
+        supabase.from('profiles').select('*'),
+      ]);
+      const msgs = (msgsRes.data as Message[]) ?? [];
+      const allProfiles = (profilesRes.data as Profile[]) ?? [];
+      const byPartner = new Map<string, Message>();
+      for (const m of msgs) {
+        const partnerId = m.sender_id === myProfile.id ? m.receiver_id : m.sender_id;
+        if (!byPartner.has(partnerId)) byPartner.set(partnerId, m);
+      }
+      setConversations(
+        [...byPartner.entries()].map(([partnerId, last]) => ({
+          partner: allProfiles.find((p) => p.id === partnerId),
+          last,
+        }))
+      );
+    })();
   }, [myProfile.id]);
 
   const visible = useMemo(

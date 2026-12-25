@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { X, Coins, Loader2, Check, Sparkles } from 'lucide-react';
-import * as db from '../lib/localDb';
+import { supabase } from '../lib/supabase';
 import type { Profile } from '../lib/types';
 
 interface BuyCoinsModalProps {
@@ -19,19 +19,30 @@ export default function BuyCoinsModal({ myProfile, onClose, onPurchased }: BuyCo
   const [error, setError] = useState<string | null>(null);
   const [purchased, setPurchased] = useState<{ coins: number; balance: number } | null>(null);
 
-  const packages = db.packagesFor(myProfile.gender);
+  const packages =
+    myProfile.gender === 'female'
+      ? [
+          { coins: 200, naira: 1000 },
+          { coins: 600, naira: 2500 },
+          { coins: 2000, naira: 7000 },
+        ]
+      : [
+          { coins: 100, naira: 1000 },
+          { coins: 300, naira: 2500 },
+          { coins: 1000, naira: 7000 },
+        ];
 
-  const buy = (coins: number) => {
+  const buy = async (coins: number) => {
     setBuying(coins);
     setError(null);
-    const res = db.buyCoins(myProfile.id, coins);
-    if (res.error || typeof res.balance !== 'number') {
+    const { data, error: err } = await supabase.rpc('buy_coins', { p_coins: coins });
+    if (err || typeof data !== 'number') {
       setError('Purchase could not be completed. Please try again.');
       setBuying(null);
       return;
     }
     setBuying(null);
-    setPurchased({ coins, balance: res.balance });
+    setPurchased({ coins, balance: data });
   };
 
   return (

@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft, Send, ShieldOff, Flag, Loader2, Camera, Phone, Coins, Lock,
 } from 'lucide-react';
-import * as db from '../lib/localDb';
+import { supabase } from '../lib/supabase';
 import ContactRevealModal, { maskPhone } from '../components/ContactRevealModal';
 import BuyCoinsModal from '../components/BuyCoinsModal';
-import type { Profile } from '../lib/types';
+import type { Message, Profile } from '../lib/types';
 
 interface ChatProps {
   myProfile: Profile;
@@ -22,7 +22,7 @@ const COST_PER_MESSAGE = 10;
 export default function Chat({
   myProfile, other, onBack, onBlock, onReport, onBalanceChange,
 }: ChatProps) {
-  const [messages, setMessages] = useState<db.MessageRow[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -36,15 +36,53 @@ export default function Chat({
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (db.hasPaidContact(myProfile.id, other.id)) {
-      const res = db.unlockContact(myProfile.id, other.id);
-      if (res.phone) setUnlockedPhone(res.phone);
-    }
+    (async () => {
+      const { data: paid } = await supabase
+        .from('contact_payments')
+        .select('id')
+        .eq('buyer_id', myProfile.id)
+        .eq('seller_id', other.id)
+        .limit(1)
+        .maybeSingle();
+      if (paid) {
+        const { data } = await supabase.rpc('unlock_contact', { p_target: other.id });
+        if (data) setUnlockedPhone(data);
+      }
+    })();
   }, [myProfile.id, other.id]);
 
   useEffect(() => {
-    setMessages(db.messagesBetween(myProfile.id, other.id));
-    setLoading(false);
+    const pairFilter = `or(sender_id.eq.${myProfile.id},receiver_id.eq.${myProfile.id})`;
+    (async () => {
+      const { data } = await supabase
+        .from('messages')
+        .select('*')
+        .or(`sender_id.eq.${myProfile.id},receiver_id.eq.${myProfile.id}`)
+        .or(`sender_id.eq.${other.id},receiver_id.eq.${other.id}`)
+        .order('created_at', { ascending: true });
+      setMessages(((data as Message[]) ?? []).filter((m) =>
+        (m.sender_id === myProfile.id && m.receiver_id === other.id) ||
+        (m.sender_id === other.id && m.receiver_id === myProfile.id)
+      ));
+      setLoading(false);
+    })();
+
+    const channel = supabase
+      .channel(`chat-${myProfile.id}-${other.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${myProfile.id}` },
+        (payload) => {
+          const m = payload.new as Message;
+          if (m.sender_id === other.id) {
+            setMessages((prev) => [...prev, m]);
+          }
+        }
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [myProfile.id, other.id]);
 
   useEffect(() => {
@@ -55,7 +93,7 @@ export default function Chat({
   const canAfford = coins >= COST_PER_MESSAGE;
   const canSend = canSendFree || canAfford;
 
-  const send = (e: React.FormEvent) => {
+  const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const body = input.trim();
     if (!body || sending) return;
@@ -65,10 +103,14 @@ export default function Chat({
     }
     setSending(true);
     setSendError(null);
-    const res = db.sendMessage(myProfile.id, other.id, body);
+    const { data, error: err } = await supabase.rpc('send_chat_message', {
+      p_receiver: other.id,
+      p_body: body,
+    });
     setSending(false);
-    if (!res.ok) {
-      if (res.error === 'insufficient_coins') {
+    if (err) {
+      const code = `${err?.code ?? ''} ${err?.message ?? ''}`;
+      if (code.includes('insufficient_coins')) {
         setFreeLeft(0);
         setShowBuyCoins(true);
       } else {
@@ -76,7 +118,8 @@ export default function Chat({
       }
       return;
     }
-    setMessages((prev) => [...prev, res.message]);
+    const res = data as Message & { free_left: number; coins: number };
+    setMessages((prev) => [...prev, res]);
     setFreeLeft(res.free_left);
     setCoins(res.coins);
     onBalanceChange();
@@ -234,6 +277,7 @@ export default function Chat({
       {showContact && (
         <ContactRevealModal
           target={{ id: other.id, display_name: other.display_name }}
+          onUnlocked={(phone) => setUnlockedPhone(phone)}
           onClose={() => setShowContact(false)}
         />
       )}

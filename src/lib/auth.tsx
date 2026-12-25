@@ -1,57 +1,65 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import * as db from './localDb';
+import type { Session } from '@supabase/supabase-js';
+import { supabase } from './supabase';
 import type { Profile } from './types';
 
 interface AuthContextValue {
-  session: { userId: string } | null;
+  session: Session | null;
   profile: Profile | null;
   loading: boolean;
-  refreshProfile: () => void;
-  signOut: () => void;
+  refreshProfile: () => Promise<void>;
+  signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue>({
   session: null,
   profile: null,
   loading: true,
-  refreshProfile: () => {},
-  signOut: () => {},
+  refreshProfile: async () => {},
+  signOut: async () => {},
 });
 
-function profileFromUser(user: db.LocalUser): Profile {
-  const { email: _email, password: _password, phone: _phone, referred_by: _ref, ...rest } = user;
-  return rest;
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<{ userId: string } | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const userId = db.getSessionId();
-    if (userId) {
-      const user = db.getUser(userId);
-      if (user) {
-        setSession({ userId });
-        setProfile(profileFromUser(user));
-      } else {
-        db.setSessionId(null);
-      }
-    }
-    setLoading(false);
-  }, []);
-
-  const refreshProfile = () => {
-    const userId = db.getSessionId();
-    if (userId) {
-      const user = db.getUser(userId);
-      setSession({ userId }); if (user) setProfile(profileFromUser(user));
-    }
+  const loadProfile = async (userId: string) => {
+    const { data } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+    setProfile((data as Profile) ?? null);
   };
 
-  const signOut = () => {
-    db.setSessionId(null);
+  const refreshProfile = async () => {
+    if (session?.user) await loadProfile(session.user.id);
+  };
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      if (data.session?.user) loadProfile(data.session.user.id);
+      setLoading(false);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (nextSession?.user) {
+        (async () => loadProfile(nextSession.user.id))();
+      } else {
+        setProfile(null);
+      }
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  const signOut = async () => {
+    await supabase.auth.signOut();
     setSession(null);
     setProfile(null);
   };
