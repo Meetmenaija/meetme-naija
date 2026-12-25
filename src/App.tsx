@@ -98,7 +98,7 @@ function Shell() {
     return (
       <Auth
         onBack={() => setStage('landing')}
-        onDone={() => setStage('tab')}
+        onDone={() => { refreshProfile(); setStage('tab')}}
       />
     );
   }
