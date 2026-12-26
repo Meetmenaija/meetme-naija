@@ -7,6 +7,20 @@ interface AuthProps {
   onBack: () => void;
 }
 
+const TIMEOUT_MS = 10000;
+
+const withTimeout = async (fn: () => Promise<{ error: { message: string } | null }>) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ error: { message: string } | null }>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([fn(), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
 export default function Auth({ onDone, onBack }: AuthProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signup');
   const [email, setEmail] = useState('');
@@ -24,7 +38,17 @@ export default function Auth({ onDone, onBack }: AuthProps) {
     setBusy(true);
     const fn =
       mode === 'signup' ? supabase.auth.signUp : supabase.auth.signInWithPassword;
-    const { error: err } = await fn({ email, password });
+    let result: { error: { message: string } | null };
+    try {
+      result = await withTimeout(() => fn({ email, password }));
+    } catch {
+      setError(
+        'The server did not respond within 10 seconds. Check your internet connection and try again.'
+      );
+      setBusy(false);
+      return;
+    }
+    const err = result.error;
     if (err) {
       setError(
         err.message === 'Invalid login credentials'
@@ -33,6 +57,16 @@ export default function Auth({ onDone, onBack }: AuthProps) {
       );
       setBusy(false);
       return;
+    }
+    if (mode === 'signup') {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session) {
+        // Account exists but no session was returned (e.g. email confirmation is on)
+        setError('Account created. Please sign in now with your email and password.');
+        setMode('signin');
+        setBusy(false);
+        return;
+      }
     }
     setBusy(false);
     onDone();

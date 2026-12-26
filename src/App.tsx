@@ -25,7 +25,7 @@ const getReferralCode = () => {
 };
 
 function Shell() {
-  const { session, profile, loading, refreshProfile } = useAuth();
+  const { session, profile, loading, authError, refreshProfile } = useAuth();
   const [stage, setStage] = useState<Stage>(() =>
     localStorage.getItem('mmn_age_ok') === '1' ? 'landing' : 'age-gate'
   );
@@ -86,6 +86,21 @@ function Shell() {
     return (
       <div className="min-h-screen bg-white flex items-center justify-center">
         <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-brand-400 to-brand-600 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (authError && !session) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center px-6 text-center">
+        <p className="text-red-600 font-semibold">Connection problem</p>
+        <p className="text-ink-500 text-sm mt-2 max-w-xs">{authError}</p>
+        <button
+          onClick={() => window.location.reload()}
+          className="mt-6 bg-brand-500 hover:bg-brand-600 text-white text-sm font-semibold px-6 py-3 rounded-2xl"
+        >
+          Try again
+        </button>
       </div>
     );
   }
